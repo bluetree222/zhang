@@ -37,3 +37,58 @@ $('backup').onclick=()=>{let u=URL.createObjectURL(new Blob([JSON.stringify({ver
 $('restore').onchange=async e=>{let f=e.target.files[0];if(!f)return;try{let d=JSON.parse(await f.text());if(d.version!==1||!Array.isArray(d.meals)||!Array.isArray(d.workouts)||!d.meals.every(m=>typeof m.name==='string'&&Number.isFinite(m.cal)&&m.cal>=0&&Number.isFinite(m.prot)&&m.prot>=0&&!isNaN(Date.parse(m.date)))||!d.workouts.every(w=>typeof w.title==='string'&&Array.isArray(w.exercises)&&w.exercises.every(x=>typeof x==='string')))throw Error();if(confirm('Replace this journal with the backup?')){meals=d.meals;workouts=d.workouts;save('meals',meals);save('workouts',workouts);if(['Mixed','Vegetarian','Plant-based'].includes(d.style)){prefs.style=d.style;save('prefs',prefs)}showPrefs();render()}}catch{alert('Invalid backup.')}finally{e.target.value=''}};
 showPrefs();render();
 </script></body></html>
+
+<script>
+(function(){
+'use strict';
+const gym=document.getElementById('gym');
+const archive=document.createElement('details');archive.className='card';
+const summary=document.createElement('summary');summary.textContent='CSV archive';archive.append(summary);
+while(gym.firstChild)archive.append(gym.firstChild);
+gym.innerHTML='<h1>Gym</h1><p>View your latest Hevy session and log a workout.</p><div class="card"><h2>Hevy connection</h2><label>Personal Hevy API key<input id="hvKey" type="password" autocomplete="off" placeholder="Enter your key"></label><p><small>Requires personal API access. Your key is used in this page session and sent only to Hevy.</small></p><button id="hvConnect">Connect / refresh</button><p><a href="https://hevy.com/settings?developer" target="_blank" rel="noopener">Open Hevy developer settings</a></p><p id="hvStatus" role="status"></p></div><div class="card"><h2>Last Hevy workout</h2><div id="hvLast">Connect to see your latest workout.</div></div><div class="card"><h2>Log a workout</h2><form id="hvForm"><label>Workout name<input id="hvTitle" required placeholder="Workout name"></label><label>Start<input id="hvStart" type="datetime-local" required></label><label>End<input id="hvEnd" type="datetime-local" required></label><label>Exercise search<input id="hvSearch" placeholder="Connect first, then search exercises"></label><div id="hvMatches"></div><div id="hvDraft"></div><label>Notes (optional)<input id="hvNotes"></label><button id="hvSave" disabled>Save workout to Hevy</button></form></div>';
+gym.append(archive);
+const $=id=>document.getElementById(id);let key='',templates=[],draft=[],busy=false;
+const msg=s=>{$('hvStatus').textContent=s};
+const el=(tag,s)=>{const n=document.createElement(tag);n.textContent=s;return n};
+const local=d=>{const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes())};
+$('hvStart').value=local(new Date());$('hvEnd').value=local(new Date());
+async function api(path,options={}){
+ if(!key)throw Error('Connect to Hevy first.');
+ const response=await fetch('https://api.hevyapp.com/v1'+path,{...options,headers:{'api-key':key,...(options.body?{'Content-Type':'application/json'}:{})}});
+ if(!response.ok)throw Error(response.status===401?'Hevy rejected the key. Check your API access.':'Hevy returned status '+response.status+'.');
+ return response.json();
+}
+function showLast(w){const box=$('hvLast');box.replaceChildren();if(!w){box.append(el('p','No Hevy workouts found.'));return;}
+ box.append(el('strong',w.title),el('p',new Date(w.start_time).toLocaleString()));
+ (w.exercises||[]).forEach(x=>{const r=el('div','');r.className='row';r.append(el('strong',x.title||'Exercise'));(x.sets||[]).forEach((s,i)=>{let a=['Set '+(i+1)];if(s.weight_kg!=null)a.push(s.weight_kg+' kg');if(s.reps!=null)a.push(s.reps+' reps');if(s.duration_seconds!=null)a.push(s.duration_seconds+' sec');if(s.distance_meters!=null)a.push(s.distance_meters+' m');r.append(el('p',a.join(' · ')))});box.append(r)});
+}
+$('hvConnect').onclick=async()=>{if(busy)return;key=$('hvKey').value.trim();if(!key){msg('Enter your personal Hevy API key.');return;}busy=true;templates=[];$('hvSave').disabled=true;msg('Connecting to Hevy…');
+ try{const data=await api('/workouts?page=1&pageSize=10');const list=(data.workouts||[]).slice().sort((a,b)=>new Date(b.start_time)-new Date(a.start_time));showLast(list[0]);
+ let page=1,count=1;do{const result=await api('/exercise_templates?page='+page+'&pageSize=100');templates.push(...(result.exercise_templates||[]));count=result.page_count||1;page++;}while(page<=count&&page<=50);
+ $('hvSave').disabled=false;msg('Connected. '+templates.length+' exercise templates available.');showMatches();
+ }catch(e){key='';templates=[];msg(e instanceof TypeError?'Could not reach Hevy from this browser. Check your connection; browser access may be restricted.':e.message)}finally{busy=false;}
+};
+function showMatches(){const box=$('hvMatches');box.replaceChildren();const q=$('hvSearch').value.trim().toLowerCase();if(!q||!templates.length)return;
+ templates.filter(t=>(t.title||'').toLowerCase().includes(q)).slice(0,12).forEach(t=>{const b=el('button',t.title);b.type='button';b.className='result';b.onclick=()=>{draft.push({template:t,sets:[{}]});$('hvSearch').value='';box.replaceChildren();draw()};box.append(b)});
+ if(!box.children.length)box.append(el('p','No matching exercises.'));
+}
+$('hvSearch').oninput=showMatches;
+function field(parent,label,value,update,options={}){const l=el('label',label),i=document.createElement('input');i.type='number';i.min=options.min||'0';i.step=options.step||'any';i.value=value??'';i.oninput=()=>update(i.value===''?null:Number(i.value));l.append(i);parent.append(l);}
+function draw(){const box=$('hvDraft');box.replaceChildren();draft.forEach((d,di)=>{const card=el('div','');card.className='card';card.append(el('strong',d.template.title));
+ const type=d.template.type||'weight_reps';d.sets.forEach((s,si)=>{const row=el('div','');row.className='row';row.append(el('small','Set '+(si+1)));
+ if(['weight_reps','bodyweight_weighted','bodyweight_assisted','bodyweight_reps','weight_duration','short_distance_weight'].includes(type))field(row,'Weight (kg, if applicable)',s.weight_kg,v=>s.weight_kg=v);
+ if(['weight_reps','reps_only','bodyweight_weighted','bodyweight_assisted','bodyweight_reps'].includes(type))field(row,'Reps',s.reps,v=>s.reps=v,{step:'1'});
+ if(['duration','weight_duration','distance_duration','floors_duration','steps_duration'].includes(type))field(row,'Duration (seconds)',s.duration_seconds,v=>s.duration_seconds=v,{step:'1'});
+ if(['distance_duration','short_distance_weight'].includes(type))field(row,'Distance (meters)',s.distance_meters,v=>s.distance_meters=v);
+ const rm=el('button','Remove set');rm.type='button';rm.onclick=()=>{d.sets.splice(si,1);draw()};row.append(rm);card.append(row)});
+ const add=el('button','Add set');add.type='button';add.onclick=()=>{d.sets.push({});draw()};const remove=el('button','Remove exercise');remove.type='button';remove.onclick=()=>{draft.splice(di,1);draw()};card.append(add,remove);box.append(card)});}
+$('hvForm').onsubmit=async e=>{e.preventDefault();if(busy)return;if(!key||!draft.length||draft.some(d=>!d.sets.length)){msg('Connect and add at least one exercise with a set.');return;}
+ const start=new Date($('hvStart').value),end=new Date($('hvEnd').value);if(!Number.isFinite(start.getTime())||!Number.isFinite(end.getTime())||end<start){msg('Check the start and end times.');return;}
+ const exercises=draft.map(d=>({exercise_template_id:d.template.id,sets:d.sets.map(s=>({type:'normal',...Object.fromEntries(Object.entries(s).filter(([k,v])=>v!==null&&Number.isFinite(v)&&v>=0))}))}));
+ const workout={title:$('hvTitle').value.trim(),start_time:start.toISOString(),end_time:end.toISOString(),exercises};if(!workout.title){msg('Enter a workout name.');return;}if($('hvNotes').value.trim())workout.description=$('hvNotes').value.trim();
+ if(!confirm('Save this workout to your Hevy account?'))return;busy=true;$('hvSave').disabled=true;msg('Saving to Hevy…');
+ try{const result=await api('/workouts',{method:'POST',body:JSON.stringify({workout})});draft=[];draw();$('hvForm').reset();$('hvStart').value=local(new Date());$('hvEnd').value=local(new Date());msg('Workout saved to Hevy.');if(result.workout)showLast(result.workout);try{const d=await api('/workouts?page=1&pageSize=10');showLast((d.workouts||[]).slice().sort((a,b)=>new Date(b.start_time)-new Date(a.start_time))[0]);}catch{} }
+ catch(err){msg(err instanceof TypeError?'Save could not be confirmed. Check Hevy before trying again to avoid duplicates.':err.message)}finally{busy=false;$('hvSave').disabled=!key;}
+};
+})();
+</script>
